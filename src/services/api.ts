@@ -1,4 +1,4 @@
-const API_BASE = "/api";
+const API_BASE = (process.env.NEXT_PUBLIC_BACKEND_URL || "").replace(/\/+$/, "") + "/api";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const url = API_BASE + path;
@@ -40,6 +40,8 @@ export const api = {
   ask: (data: any) => request<any>("/chat/ask", { method: "POST", body: JSON.stringify(data) }),
   summarize: (data: any) => request<any>("/chat/summarize", { method: "POST", body: JSON.stringify(data) }),
   translate: (data: any) => request<any>("/chat/translate", { method: "POST", body: JSON.stringify(data) }),
+  translatePaper: (data: any) => request<any>("/chat/translate-paper", { method: "POST", body: JSON.stringify(data) }),
+  pageReading: (data: any) => request<any>("/chat/page-reading", { method: "POST", body: JSON.stringify(data) }),
   multiPaperChat: (data: any) => request<any>("/chat/multi-paper", { method: "POST", body: JSON.stringify(data) }),
   search: (q: string) => request<any>("/search?q=" + encodeURIComponent(q)),
   getCitation: (pid: string, style?: string) => request<any>("/citations/" + pid + (style ? "?style=" + style : "")),

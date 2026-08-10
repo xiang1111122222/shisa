@@ -92,13 +92,7 @@ export default function PaperPage() {
     if (!paperId || translatedText) return;
     setTranslating(true);
     try {
-      const resp = await fetch("http://localhost:8000/api/chat/translate-paper", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paper_id: paperId, message: "translate", session_id: "translate_" + paperId }),
-      });
-      if (!resp.ok) throw new Error(await resp.text());
-      const data = await resp.json();
+      const data = await api.translatePaper({ paper_id: paperId, message: "translate", session_id: "translate_" + paperId });
       if (data && data.content && data.content.length > 100) {
         setTranslatedText(data.content);
       } else {

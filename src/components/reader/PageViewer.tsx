@@ -1,5 +1,6 @@
 ﻿"use client";
 import { useState, useEffect, useRef } from "react";
+import { api } from "@/services/api";
 
 interface PageViewerProps {
   text: string;
@@ -45,12 +46,7 @@ export default function PageViewer({ text, paper, pdfUrl }: PageViewerProps) {
   const loadPageContent = async (page: number) => {
     setLoadingPage(page);
     try {
-      const resp = await fetch("/api/chat/page-reading", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paper_id: paper.id, page: page, message: "page reading" }),
-      });
-      const data = await resp.json();
+      const data = await api.pageReading({ paper_id: paper.id, page: page, message: "page reading" });
       if (data && data.content) {
         setPageData((prev) => ({ ...prev, [page]: data.content }));
       }
@@ -61,12 +57,7 @@ export default function PageViewer({ text, paper, pdfUrl }: PageViewerProps) {
   const preloadPageContent = async (page: number) => {
     setPreloadedPages((prev) => new Set(prev).add(page));
     try {
-      const resp = await fetch("/api/chat/page-reading", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paper_id: paper.id, page: page, message: "page reading" }),
-      });
-      const data = await resp.json();
+      const data = await api.pageReading({ paper_id: paper.id, page: page, message: "page reading" });
       if (data && data.content) {
         setPageData((prev) => ({ ...prev, [page]: data.content }));
       }
