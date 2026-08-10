@@ -1,0 +1,527 @@
+"use client";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { useParams } from "next/navigation";
+import { api } from "@/services/api";
+import { ArrowLeft, RefreshCw, MessageSquare, X, Send, Loader2 } from "lucide-react";
+
+export default function PaperPage() {
+  const { id } = useParams<{ id: string }>();
+  const paperId = id;
+  const [paper, setPaper] = useState<any>(null);
+  const [pdfUrl, setPdfUrl] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [analysis, setAnalysis] = useState<any[]>([]);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
+
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMsgs, setChatMsgs] = useState<any[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [readingMode, setReadingMode] = useState<"original" | "chinese" | "side">("original");
+  const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
+  const [translatedText, setTranslatedText] = useState("");
+  const [translating, setTranslating] = useState(false);
+  const [loadTrigger, setLoadTrigger] = useState(0);
+  const [readingAssist, setReadingAssist] = useState("");
+  const [assistLoading, setAssistLoading] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const transPanelRef = useRef<HTMLDivElement>(null);
+  const pdfPanelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!paperId) return;
+    setLoading(true);
+    api.getPaper(paperId).then((p) => {
+      setPaper(p);
+      setPdfUrl(api.getPdfUrl(paperId));
+      setLoading(false);
+    }).catch(() => setLoading(false));
+  }, [paperId]);
+
+  const ANALYSIS_TYPES = ["one_summary", "background", "theory", "methods", "findings"];
+  const [analysisProgress, setAnalysisProgress] = useState("");
+
+  const loadAnalysis = useCallback(async () => {
+    if (!paperId) return;
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    setAnalysis([]);
+    setAnalysisProgress("");
+    
+    // Fetch each analysis type individually to show progress
+    const results: any[] = [];
+    let hasError = false;
+    
+    for (const atype of ANALYSIS_TYPES) {
+      setAnalysisProgress(atype);
+      try {
+        const r = await api.getAnalysis(paperId, atype);
+        if (r && !r.error) {
+          results.push(r);
+          setAnalysis([...results]);
+        } else {
+          console.warn(atype + " returned error:", r?.error);
+          hasError = true;
+        }
+      } catch (e: any) {
+        console.error(atype + " failed:", e);
+        hasError = true;
+      }
+    }
+    
+    if (results.length === 0 && hasError) {
+      setAnalysisError("分析失败，请检查AI服务配置");
+    }
+    setAnalysisProgress("");
+    setAnalysisLoading(false);
+  }, [paperId]);
+
+  // Auto-load analysis on mount
+  useEffect(() => { loadAnalysis(); }, []);
+
+
+
+  const sendMessage = useCallback(async () => {
+    if (!chatInput.trim() || !paperId) return;
+    const msg = chatInput;
+    setChatInput("");
+    setChatMsgs((prev) => [...prev, { role: "user", content: msg, citations: [] }]);
+    setChatLoading(true);
+    try {
+      const r = await api.ask({ paper_id: paperId, message: msg });
+      setChatMsgs((prev) => [...prev, { role: "assistant", content: r.content, citations: r.citations || [] }]);
+    } catch (e: any) {
+      setChatMsgs((prev) => [...prev, { role: "assistant", content: "Error: " + e.message, citations: [] }]);
+    }
+    setChatLoading(false);
+  }, [chatInput, paperId]);
+
+  if (loading) {
+    return <div className="flex items-center justify-center min-h-screen text-gray-400">加载中...</div>;
+  }
+  if (!paper) {
+    return <div className="flex items-center justify-center min-h-screen text-gray-400">论文未找到</div>;
+  }
+
+
+  const translatePaper = async () => {
+    if (!paperId || translatedText) return;
+    setTranslating(true);
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 180000);
+      const resp = await fetch("http://localhost:8000/api/chat/translate-paper", {
+        method: "POST", 
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paper_id: paperId, message: "translate", session_id: "translate_" + paperId }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!resp.ok) {
+        const errText = await resp.text();
+        throw new Error(errText || "\u670d\u52a1\u5668\u9519\u8bef");
+      }
+      const data = await resp.json();
+      if (data && data.content && data.content.length > 100) {
+        setTranslatedText(data.content);
+      } else {
+        throw new Error("\u7ffb\u8bd1\u5185\u5bb9\u592a\u77ed");
+      }
+    } catch (e: any) {
+      try {
+        const r = await api.ask({ paper_id: paperId, message: "Translate this academic paper to Chinese completely.", session_id: "translate_fb_" + paperId });
+        setTranslatedText(r.content || "\u7ffb\u8bd1\u5931\u8d25");
+      } catch (e2: any) {
+        setTranslatedText("\u7ffb\u8bd1\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+      }
+    }
+    setTranslating(false);
+  };
+
+  const loadReadingAssist = async () => {
+    if (!paperId || readingAssist) return;
+    setAssistLoading(true);
+    try {
+      const r = await api.ask({ paper_id: paperId, message: "Please provide Chinese reading assist for this paper with highlighted key findings methodology and conclusions", session_id: "readassist_" + paperId });
+      if (r && r.content && r.content.length > 50) {
+        setReadingAssist(r.content);
+      } else {
+        throw new Error("Short response");
+      }
+    } catch (e: any) {
+      try {
+        const resp = await fetch("/api/chat/reading-assist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paper_id: paperId, message: "Provide Chinese reading assist", session_id: "readassist_" + paperId }),
+        });
+        const data = await resp.json();
+        if (data && data.content) setReadingAssist(data.content);
+      } catch {}
+    }
+    setAssistLoading(false);
+  };
+
+  const handleTransScroll = () => {
+    if (isSyncing || readingMode !== "side") return;
+    const transEl = transPanelRef.current;
+    const pdfEl = pdfPanelRef.current;
+    if (!transEl || !pdfEl) return;
+    setIsSyncing(true);
+    const ratio = transEl.scrollTop / (transEl.scrollHeight - transEl.clientHeight);
+    pdfEl.scrollTop = ratio * (pdfEl.scrollHeight - pdfEl.clientHeight);
+    setTimeout(() => setIsSyncing(false), 50);
+  };
+
+  const handlePdfScroll = () => {
+    if (isSyncing || readingMode !== "side") return;
+    const transEl = transPanelRef.current;
+    const pdfEl = pdfPanelRef.current;
+    if (!transEl || !pdfEl) return;
+    setIsSyncing(true);
+    const ratio = pdfEl.scrollTop / (pdfEl.scrollHeight - pdfEl.clientHeight);
+    transEl.scrollTop = ratio * (transEl.scrollHeight - transEl.clientHeight);
+    setTimeout(() => setIsSyncing(false), 50);
+  };
+
+  const typeLabels: Record<string, string> = {
+    one_summary: "一句话总结",
+    background: "研究背景与问题",
+    theory: "核心理论分析",
+    methods: "研究方法分析",
+    findings: "发现、贡献与局限",
+  };
+
+  const renderAnalysisContent = (a: any) => {
+    const c = a.content || {};
+    if (a.error) return <p className="text-red-500 text-xs">{a.error}</p>;
+    switch (a.type) {
+      case "one_summary":
+        return <p className="text-sm leading-relaxed">{c.summary || "暂无"}</p>;
+      case "background":
+        return (
+          <div className="space-y-2">
+            <div><span className="text-xs font-medium text-gray-500">研究领域：</span><p className="text-sm">{c.research_field || "未明确"}</p></div>
+            <div><span className="text-xs font-medium text-gray-500">研究缺口：</span><p className="text-sm text-amber-700 dark:text-amber-400">{c.research_gap || "未明确"}</p></div>
+            <div><span className="text-xs font-medium text-gray-500">核心问题：</span><p className="text-sm font-medium">{c.research_question || "未明确"}</p></div>
+            {(c.existing_research) && <div><span className="text-xs font-medium text-gray-500">已有研究：</span><p className="text-sm">{c.existing_research}</p></div>}
+          </div>
+        );
+      case "theory":
+        return (
+          <div className="space-y-3">
+            {(c.theories || []).map((t: any, i: number) => (
+              <div key={i} className="border-l-2 border-primary-400 pl-3">
+                <p className="font-medium text-sm">{t.name}</p>
+                <p className="text-xs text-gray-400">{t.source}</p>
+                <p className="text-xs mt-1 text-gray-600 dark:text-gray-300">{t.definition}</p>
+                <p className="text-xs mt-1 text-gray-500 dark:text-gray-400"><span className="font-medium">应用：</span>{t.application}</p>
+              </div>
+            ))}
+            {c.inferred && <p className="text-xs text-amber-500">注：部分理论为推断</p>}
+          </div>
+        );
+      case "methods":
+        return (
+          <div className="space-y-2">
+            <div><span className="text-xs font-medium text-gray-500">研究设计：</span><p className="text-sm">{c.research_design || c.design || "未明确"}</p></div>
+            <div><span className="text-xs font-medium text-gray-500">数据来源：</span><p className="text-sm">{c.data_source || "未明确"}</p></div>
+            <div><span className="text-xs font-medium text-gray-500">样本：</span><p className="text-sm">{c.sample || c.sample_size || "未明确"}</p></div>
+          </div>
+        );
+      case "findings":
+        return (
+          <div className="space-y-3">
+            {(c.key_findings || []).length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-gray-500 mb-1">核心发现</p>
+                {(c.key_findings || []).map((f: any, i: number) => (
+                  <div key={i} className="flex gap-2 mb-1.5">
+                    <span className="text-primary-500 text-xs mt-0.5">{i + 1}.</span>
+                    <p className="text-sm">{typeof f === "string" ? f : f.finding || f.text || JSON.stringify(f)}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {(c.limitations || []).length > 0 && (
+              <div className="bg-amber-50 dark:bg-amber-900/10 rounded p-2">
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400 mb-1">研究局限</p>
+                {(c.limitations || []).map((l: any, i: number) => (
+                  <p key={i} className="text-sm text-amber-800 dark:text-amber-300 mb-1">• {typeof l === "string" ? l : l.text || l.limitation || JSON.stringify(l)}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+      {/* Top bar */}
+      <div className="sticky top-0 z-10 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 px-4 py-3 flex items-center gap-3">
+        <a href="/library" className="p-1 hover:bg-gray-100 dark:hover:bg-gray-800 rounded">
+          <ArrowLeft size={20} className="text-gray-500" />
+        </a>
+        <h1 className="text-sm font-medium truncate flex-1">{paper.title || paper.file_name}</h1>
+
+        <span className="text-xs text-gray-400">{paper.page_count || "?"} p{paper.year ? " · " + paper.year : ""}</span>
+      </div>
+
+      <div className="max-w-6xl mx-auto px-4 py-6">
+        {/* --- AI Analysis Section --- */}
+        <section className="mb-10">
+          <h2 className="text-lg font-bold mb-1">AI 分析</h2>
+          <p className="text-xs text-gray-400 mb-4">基于论文全文自动生成的学术分析</p>
+
+          {analysisLoading && (
+            <div className="flex flex-col items-center py-12 text-gray-400">
+              <svg className="animate-spin h-8 w-8 mb-3 text-primary-500" viewBox="0 0 24 24" fill="none">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              <p className="text-sm">AI 分析生成中...</p>
+              <p className="text-xs text-gray-500 mt-1">正在生成 {({
+                "one_summary": "一句话总结",
+                "background": "研究背景",
+                "theory": "理论分析",
+                "methods": "方法分析",
+                "findings": "发现与局限"
+              })[analysisProgress] || "..."}</p>
+              <p className="text-xs text-gray-500 mt-0.5">已完成 {analysis.filter(a => a.content).length}/5</p>
+            </div>
+          )}
+
+          {analysisError && (
+            <div className="bg-red-50 dark:bg-red-900/10 border border-red-200 dark:border-red-900/30 rounded-lg p-4 text-center">
+              <p className="text-sm text-red-700 dark:text-red-400 mb-2">分析失败：{analysisError}</p>
+              <button onClick={loadAnalysis} className="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm hover:bg-primary-700">
+                重试
+              </button>
+            </div>
+          )}
+
+          {!analysisLoading && !analysisError && analysis.length === 0 && (
+            <div className="text-center py-8 text-gray-400">
+              <p className="text-sm mb-2">暂无分析数据</p>
+              <button onClick={loadAnalysis} className="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm hover:bg-primary-700">
+                生成分析
+              </button>
+            </div>
+          )}
+
+          {!analysisLoading && analysis.length > 0 && (
+            <div className="space-y-4">
+              {analysis.map((a: any) => (
+                <div key={a.type} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5">
+                  <h3 className="text-sm font-bold text-gray-500 dark:text-gray-400 mb-3">{typeLabels[a.type] || a.type}</h3>
+                  {renderAnalysisContent(a)}
+                  {a.evidence && a.evidence.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+                      <p className="text-xs text-gray-400 mb-1">参考来源 ({a.evidence.length})</p>
+                      {a.evidence.slice(0, 2).map((e: any, i: number) => (
+                        <p key={i} className="text-xs text-gray-400 truncate">
+                          {(e.page ? "第" + e.page + "页: " : "") + (typeof e === "string" ? e.slice(0, 80) : (e.text || e.content || "").slice(0, 80))}...
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              <div className="text-center">
+                <button onClick={async () => { await api.refreshAnalysis(paperId); setAnalysis([]); loadAnalysis(); }}
+                  className="inline-flex items-center gap-1 text-xs text-gray-400 hover:text-primary-600 transition-colors">
+                  <RefreshCw size={12} /> 重新生成
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* --- Separator --- */}
+        <div className="border-t border-gray-200 dark:border-gray-800 mb-6"></div>
+
+        {/* --- PDF Reader Section --- */}
+        <section className="">
+          <div className="flex items-center justify-between mb-4 px-4 sm:px-6">
+            <h2 className="text-lg font-bold">文献阅读</h2>
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <button onClick={() => setModeDropdownOpen(!modeDropdownOpen)}
+                  className="text-xs bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 px-2.5 py-1.5 rounded-lg transition-colors">
+                  "阅读辅助" ▼
+                </button>
+                {modeDropdownOpen && (
+                  <div className="absolute right-0 mt-1 z-20 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg py-1 min-w-[120px]">
+                    <button onClick={() => { setReadingMode("original"); setModeDropdownOpen(false); }}
+                      className={"block w-full text-left px-3 py-1.5 text-xs hover:bg-gray-50 dark:hover:bg-gray-800 " + (readingMode === "original" ? "text-primary-600 font-medium" : "text-gray-700 dark:text-gray-300")}>原文阅读</button>
+                    <button onClick={async () => { setReadingMode("chinese"); setModeDropdownOpen(false); await translatePaper(); }}
+                      className={"block w-full text-left px-3 py-1.5 text-xs hover:bg-gray-50 dark:hover:bg-gray-800 " + ("text-primary-600 font-medium" : "text-gray-700 dark:text-gray-300")}>中文阅读</button>
+                  </div>
+                )}
+              </div>
+              {pdfUrl && (
+                <a href={pdfUrl} target="_blank" className="text-xs text-primary-600 hover:underline">进入阅读模式</a>
+              )}
+            </div>
+          </div>
+          {readingMode === "original" ? (
+            pdfUrl ? (
+              <div className="-mx-4 sm:-mx-6">
+                <iframe src={pdfUrl} className="w-full" style={{ border: "none", minHeight: "2000px" }} title="PDF Viewer" />
+              </div>
+            ) : (
+              <p className="text-gray-400 text-sm px-4 sm:px-6">PDF不可用</p>
+            )
+          ) : readingMode === "chinese" ? (
+            <div className="-mx-4 sm:-mx-6 min-h-[80vh] bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800">
+              {translating ? (
+                <div className="flex flex-col items-center justify-center py-20 text-gray-400">
+                  <svg className="animate-spin h-10 w-10 mb-4 text-primary-500" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                  <p className="text-sm font-medium">AI翻译中...</p>
+                  <p className="text-xs mt-1">正在将论文翻译成中文</p>
+                </div>
+              ) : translatedText ? (
+                <div className="p-6 overflow-y-auto max-h-[80vh]">
+                  <div className="text-sm leading-relaxed whitespace-pre-wrap text-gray-700 dark:text-gray-300">{translatedText}</div>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center py-20 text-gray-400">
+                  <p className="text-sm">点击“中文阅读”启动翻译</p>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* AI重点阅读: full translation + highlights + PDF */
+            <div className="flex -mx-4 sm:-mx-6 min-h-[80vh]">
+              <div className="w-1/2 overflow-y-auto bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 p-5">
+                {!translatedText && !translating && translatePaper()}
+                {translating ? (
+                  <div className="flex flex-col items-center justify-center py-20 text-gray-400">
+                    <svg className="animate-spin h-10 w-10 mb-4 text-primary-500" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                    <p className="text-sm font-medium">AI学术翻译中...</p>
+                    <p className="text-xs mt-1 text-gray-500">请耐心等待，全文翻译可能需要数十秒</p>
+                  </div>
+                ) : translatedText ? (
+                  <div>
+                    {!readingAssist && !assistLoading && loadReadingAssist()}
+                    <div className="text-sm leading-relaxed text-gray-700 dark:text-gray-300 space-y-1">
+                      {translatedText.split("\n").map((line, i) => {
+                        const isKeyFinding = /(p\s*<|β\s*=|χ²|t\s*=|F\s*=|R²|SD\s*=|[\d.]+\s*±\s*[\d.]+|p\s*[<>]\s*0\.0[\d]+|发现|结果表明|重要的是|显著|核心|关键)/.test(line);
+                        const isSection = /^(摘要|引言|方法|结果|讨论|结论|参考文献|Abstract|Introduction|Method|Result|Discussion|Conclusion)/.test(line.trim());
+                        return (
+                          <p key={i} className={
+                            (isSection ? "font-bold text-primary-700 dark:text-primary-300 text-sm mt-3 mb-1" : "") +
+                            (isKeyFinding ? " bg-yellow-200 dark:bg-yellow-700/40 px-0.5 rounded -mx-0.5" : "")
+                          }>{line || " "}</p>
+                        );
+                      })}
+                    </div>
+                    {readingAssist && (
+                      <div className="mt-6 pt-4 border-t-2 border-gray-200 dark:border-gray-800">
+                        <h3 className="text-sm font-bold text-gray-500 mb-3">【AI重点摘要】</h3>
+                        <div className="space-y-2">
+                          {readingAssist.split("【").filter(Boolean).map((section, si) => {
+                            const parts = section.split("】");
+                            const title = parts[0];
+                            const rest = parts.slice(1).join("】");
+                            if (!title || title.length > 15) return null;
+                            const colorClass = {"研究目的": "border-blue-400 bg-blue-50", "核心方法": "border-green-400 bg-green-50", "关键发现": "border-yellow-400 bg-yellow-50", "重要结论": "border-purple-400 bg-purple-50", "专业术语": "border-teal-400 bg-teal-50"}[title] || "border-gray-300 bg-gray-50";
+                            return (
+                              <div key={si} className={"border-l-2 rounded-r p-2 " + colorClass}>
+                                <span className="font-bold text-xs">{title}</span>
+                                <p className="text-xs mt-0.5 opacity-80">{rest.replace(/【原文[^]*?】/g, "").slice(0, 200)}</p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+              <div className="w-1/2 overflow-y-auto bg-gray-100 dark:bg-gray-800">
+                {pdfUrl ? (
+                  <iframe src={pdfUrl} className="w-full" style={{ border: "none", minHeight: "2000px" }} title="PDF Original" />
+                ) : (
+                  <p className="text-gray-400 text-sm p-4">PDF不可用</p>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+      {/* Floating AI Chat Button */}
+      <button onClick={() => setChatOpen(true)}
+        className="fixed bottom-12 right-6 z-50 flex flex-col items-center gap-1 transition-all duration-200 hover:scale-110 active:scale-95"
+        style={{ filter: "drop-shadow(0 4px 8px rgba(0,0,0,0.2))" }}>
+        <img src="/shisa-icon.png" alt="狮萨" className="w-16 h-16" />
+        <span className="text-[10px] font-bold text-gray-600 dark:text-gray-300 bg-white/80 dark:bg-gray-800/80 px-1.5 py-0.5 rounded-full whitespace-nowrap">AI问答</span>
+      </button>
+
+      {/* AI Chat Modal */}
+      {chatOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/30" onClick={() => setChatOpen(false)}>
+          <div className="bg-white dark:bg-gray-900 w-full sm:w-96 sm:rounded-xl sm:max-h-[600px] h-[70vh] sm:h-auto flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-800">
+              <span className="font-medium text-sm">AI 问答</span>
+              <button onClick={() => setChatOpen(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-gray-800 rounded">
+                <X size={18} className="text-gray-400" />
+              </button>
+            </div>
+            
+            {/* Messages */}
+            <div className="flex-1 overflow-auto p-4 space-y-3">
+              {chatMsgs.length === 0 && (
+                <div className="text-center py-8 text-gray-400">
+                  <img src="/shisa-icon.png" alt="狮萨" className="w-12 h-12 mx-auto mb-2 opacity-40" />
+                  <p className="text-sm">对论文内容提问</p>
+                  <p className="text-xs mt-1">AI 将基于原文回答</p>
+                </div>
+              )}
+              {chatMsgs.map((m, i) => (
+                <div key={i} className={"flex " + (m.role === "user" ? "justify-end" : "justify-start")}>
+                  <div className={"max-w-[85%] rounded-xl px-3 py-2 text-sm " + (m.role === "user" ? "bg-primary-600 text-white" : "bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300")}>
+                    <p className="whitespace-pre-wrap">{m.content}</p>
+                    {m.citations?.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-700 text-xs text-gray-400">
+                        {m.citations.slice(0, 2).map((c: any, ci: number) => (
+                          <p key={ci} className="truncate">第{c.page || "?"}页: {c.text?.slice(0, 50)}...</p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {chatLoading && (
+                <div className="flex justify-start">
+                  <div className="bg-gray-100 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm text-gray-500">
+                    <Loader2 size={14} className="inline animate-spin mr-1" />思考中...
+                  </div>
+                </div>
+              )}
+            </div>
+            
+            {/* Input */}
+            <div className="p-3 border-t border-gray-200 dark:border-gray-800">
+              <div className="flex gap-2">
+                <input type="text" value={chatInput} onChange={e => setChatInput(e.target.value)}
+                  onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
+                  placeholder="输入问题..." className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-primary-500" />
+                <button onClick={sendMessage} disabled={chatLoading || !chatInput.trim()}
+                  className="px-3 py-2 bg-primary-600 text-white rounded-lg text-sm hover:bg-primary-700 disabled:opacity-50 transition-colors">
+                  <Send size={16} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
